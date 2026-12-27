@@ -114,6 +114,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mk-fsd"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "mkvirtio",
+ "nix",
+]
+
+[[package]]
 name = "mk-gpud"
 version = "0.1.0"
 dependencies = [

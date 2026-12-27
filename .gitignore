@@ -1,6 +1,7 @@
 /mk-virtio
 /mk-rngd
 /mk-blkd
+/mk-fsd
 /mk-sndd
 /mk-gpud
 /mk-viewer

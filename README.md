@@ -7,6 +7,7 @@ spawn kernel through VDUSE and `mk_vdpa`:
 | Daemon    | Device                   | Backend                                              |
 |-----------|--------------------------|------------------------------------------------------|
 | `mk-blkd` | virtio-blk               | a raw or qcow2 disk image                            |
+| `mk-fsd`  | virtio-fs                | a directory of the host                              |
 | `mk-rngd` | virtio-rng               | the host's random number generator                   |
 | `mk-sndd` | virtio-snd               | an audio player on the host, such as `pw-cat`        |
 | `mk-gpud` | virtio-gpu, virtio-input | `mk-viewer` on the host's desktop, or the machine's screen |
@@ -18,6 +19,7 @@ launcher needs root; the daemon can run as an ordinary user.
 
 * A multikernel host kernel with `CONFIG_VDPA_USER` and `CONFIG_MK_VDPA`
 * `kerf`, to create and start instances
+* For `mk-fsd`: `CONFIG_VIRTIO_FS` in the kernel of the instance
 * Rust 1.89 or later, to build
 * For `mk-gpud`: virglrenderer and EGL. GBM and libdrm are needed only to use
   the machine's screen.
@@ -109,6 +111,43 @@ only read it. It also refuses qcow2 images that
 * use encryption, zstd compression or extended L2 entries,
 * were not closed properly or are marked corrupt. Check these with
   `qemu-img check`.
+
+### mk-fsd
+
+```
+mk-fsd --tag TAG [--readonly] DIRECTORY
+```
+
+Shares a directory of the host. The instance mounts it by its tag, and both
+sides see and change the same files:
+
+```
+kerf create web --cpus=4-7 --memory=2GB --virtio=fs
+mk-virtio run --background --instance web --devices fs@0 --user 1000:1000 -- \
+    mk-fsd --tag home /home/me
+```
+
+Then, in the instance:
+
+```
+mount -t virtiofs home /home/me
+```
+
+Like a disk, the device is named by its position in the `--virtio` list. For
+more directories, add more `fs` devices, each with a daemon of its own.
+
+* **Users.** `mk-fsd` does not run as root. It opens files as its own user, who
+  also owns what the instance creates, even as root. The instance's user should
+  therefore have the same UID and GID. Changing the owner of a file fails.
+* **Changes on the host** show in the instance after a second at most. A file
+  that is open there already may show old data for longer if it is mapped.
+* **Locks** work within the instance, but not between it and the host. Do not
+  use a database, or a browser profile, on both sides at once.
+* **Extended attributes** are shared if their names start with `user.`.
+* **Symbolic links** are followed by the instance, so those that lead out of the
+  directory lead to its own files.
+* **Open files.** `mk-fsd` keeps a descriptor for each file that the instance
+  remembers, up to the hard limit of `ulimit -n`.
 
 ### mk-rngd
 

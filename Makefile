@@ -1,5 +1,5 @@
 CARGO ?= cargo
-PROGRAMS = mk-virtio mk-blkd mk-rngd mk-sndd mk-gpud mk-viewer
+PROGRAMS = mk-virtio mk-blkd mk-fsd mk-rngd mk-sndd mk-gpud mk-viewer
 PREFIX ?= /usr/local
 BINDIR ?= $(PREFIX)/bin
 

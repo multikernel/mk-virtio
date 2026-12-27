@@ -1,5 +1,5 @@
 [workspace]
-members = ["core/*", "block/*", "rng/*", "sound/*", "gpu/*"]
+members = ["core/*", "block/*", "fs/*", "rng/*", "sound/*", "gpu/*"]
 exclude = ["third_party"]
 resolver = "2"
 
@@ -15,7 +15,7 @@ mkgl = { path = "gpu/libmkgl" }
 mkvirtio = { path = "core/libmkvirtio" }
 mkwindow = { path = "gpu/libmkwindow" }
 libc = "0.2"
-nix = { version = "0.30", features = ["event", "fs", "ioctl", "feature", "mman", "poll", "process", "signal", "socket", "uio", "user"] }
+nix = { version = "0.30", features = ["event", "fs", "ioctl", "feature", "mman", "poll", "process", "resource", "signal", "socket", "uio", "user"] }
 
 # The crash tests are slow without
 [profile.dev]
