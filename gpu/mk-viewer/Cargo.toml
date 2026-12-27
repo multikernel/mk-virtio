@@ -1,0 +1,12 @@
+[package]
+name = "mk-viewer"
+description = "Shows an output of mk-gpud in a window on the desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+mkwindow.workspace = true
+serde_json = "1"

@@ -1,0 +1,29 @@
+[workspace]
+members = ["core/*", "block/*", "rng/*", "sound/*", "gpu/*"]
+exclude = ["third_party"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+mkgl = { path = "gpu/libmkgl" }
+mkvirtio = { path = "core/libmkvirtio" }
+mkwindow = { path = "gpu/libmkwindow" }
+libc = "0.2"
+nix = { version = "0.30", features = ["event", "fs", "ioctl", "feature", "mman", "poll", "process", "signal", "socket", "uio", "user"] }
+
+# The crash tests are slow without
+[profile.dev]
+opt-level = 2
+
+[profile.release]
+debug = 1
+
+# See third_party/README.md
+[patch.crates-io]
+imago = { path = "third_party/imago" }

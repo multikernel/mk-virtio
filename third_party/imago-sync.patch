@@ -1,0 +1,331 @@
+diff --git a/src/async_lru_cache.rs b/src/async_lru_cache.rs
+index fe85594..2256b21 100644
+--- a/src/async_lru_cache.rs
++++ b/src/async_lru_cache.rs
+@@ -92,6 +92,9 @@ pub(crate) trait AsyncLruCacheBackend: Send + Sync {
+     /// Depending on the nature of the cache, this operation may be unsafe.  Must only be performed
+     /// if the cache owner requested it and guarantees it is safe.
+     unsafe fn evict(&self, key: Self::Key, value: Self::Value);
++
++    /// Whether `flush()` would write the given object.
++    fn is_modified(&self, value: &Self::Value) -> bool;
+ }
+ 
+ #[maybe_async]
+@@ -140,6 +143,13 @@ impl<
+         self.0.insert(key, value, may_flush).await
+     }
+ 
++    /// Whether `flush()` would write anything.
++    pub async fn is_modified(&self) -> bool {
++        let map = self.0.map.read().await;
++        map.values()
++            .any(|entry| self.0.backend.is_modified(entry.value()))
++    }
++
+     /// Flush all cache entries.
+     ///
+     /// Those entries are not evicted, but remain in the cache.
+@@ -450,6 +460,10 @@ mod tests {
+         }
+ 
+         unsafe fn evict(&self, _key: usize, _value: usize) {}
++
++        fn is_modified(&self, _value: &usize) -> bool {
++            true
++        }
+     }
+ 
+     /// Backend that records flush calls in order
+@@ -473,6 +487,10 @@ mod tests {
+         }
+ 
+         unsafe fn evict(&self, _key: usize, _value: usize) {}
++
++        fn is_modified(&self, _value: &usize) -> bool {
++            true
++        }
+     }
+ 
+     #[maybe_async(AFIT)]
+@@ -491,6 +509,10 @@ mod tests {
+         unsafe fn evict(&self, key: Self::Key, value: Self::Value) {
+             unsafe { (**self).evict(key, value) }
+         }
++
++        fn is_modified(&self, value: &Self::Value) -> bool {
++            (**self).is_modified(value)
++        }
+     }
+ 
+     /// `flush()` must continue past individual entry errors and report the first one, not stop at
+@@ -521,6 +543,10 @@ mod tests {
+             }
+ 
+             unsafe fn evict(&self, _key: usize, _value: usize) {}
++
++            fn is_modified(&self, _value: &usize) -> bool {
++                true
++            }
+         }
+ 
+         const ENTRIES: usize = 42;
+@@ -637,6 +663,10 @@ mod tests {
+             }
+ 
+             unsafe fn evict(&self, _key: usize, _value: usize) {}
++
++            fn is_modified(&self, _value: &usize) -> bool {
++                true
++            }
+         }
+ 
+         const ENTRIES: usize = 2;
+@@ -718,6 +748,10 @@ mod tests {
+             }
+ 
+             unsafe fn evict(&self, _key: usize, _value: usize) {}
++
++            fn is_modified(&self, _value: &usize) -> bool {
++                true
++            }
+         }
+ 
+         let backend = Arc::new(PendingFlushBackend::default());
+diff --git a/src/qcow2/allocation.rs b/src/qcow2/allocation.rs
+index 579be47..f8d7993 100644
+--- a/src/qcow2/allocation.rs
++++ b/src/qcow2/allocation.rs
+@@ -549,6 +549,7 @@ impl<S: Storage> Allocator<S> {
+             None
+         };
+         new_rb.write(self.file.as_ref()).await?;
++        self.caches.before_link().await?;
+ 
+         self.reftable
+             .enter_refblock(rt_index, &new_rb, new_rb_allocation)?;
+@@ -674,13 +675,15 @@ impl<S: Storage> Allocator<S> {
+         // Any errors from here on may lead to leaked clusters if there are refblocks in
+         // `refblocks` that are already part of the old reftable.
+         // TODO: Try to clean that up, though it seems quite hard for little gain.
+-        self.caches.flush_rb().await?;
+         new_rt.write(self.file.as_ref()).await?;
++        self.caches.before_link().await?;
+ 
+         self.header.set_reftable(&new_rt)?;
+         self.header
+             .write_reftable_pointer(self.file.as_ref())
+             .await?;
++        // The old reftable’s clusters are about to be reused
++        self.file.sync().await?;
+ 
+         // Must set new reftable before freeing the old reftable’s clusters
+         let mut old_reftable = mem::replace(&mut self.reftable, new_rt);
+diff --git a/src/qcow2/cache.rs b/src/qcow2/cache.rs
+index c02cb17..bd554b1 100644
+--- a/src/qcow2/cache.rs
++++ b/src/qcow2/cache.rs
+@@ -62,6 +62,10 @@ impl<S: Storage> AsyncLruCacheBackend for L2CacheBackend<S> {
+         );
+         l2_table.clear_modified();
+     }
++
++    fn is_modified(&self, l2_table: &L2Table) -> bool {
++        l2_table.is_modified()
++    }
+ }
+ 
+ impl<S: Storage> RefBlockCacheBackend<S> {
+@@ -91,6 +95,10 @@ impl<S: Storage> AsyncLruCacheBackend for RefBlockCacheBackend<S> {
+     unsafe fn evict(&self, _rb_cluster: HostCluster, refblock: RefBlock) {
+         refblock.clear_modified();
+     }
++
++    fn is_modified(&self, refblock: &RefBlock) -> bool {
++        refblock.is_modified()
++    }
+ }
+ 
+ /// Current flush dependency direction between L2 and refblock caches
+@@ -115,6 +123,13 @@ enum CacheDependency {
+ /// 0).  Therefore before anything is written from the refblock cache to disk, we need to flush the
+ /// L2 cache.
+ ///
++/// “Before” means on stable storage, not just written to the file: The host may write back its page
++/// cache in any order, and lose power at any point.  So the file is synced between flushing one
++/// cache and writing anything from the other.  That sync is needed even if there was nothing to
++/// flush: It also covers guest data that was copied to a new cluster, which must be there before
++/// the L2 entry that points to it, and L1 entries, which must be gone before the refcounts of what
++/// they pointed to.
++///
+ /// This structure takes care to heed those dependencies (though the general qcow2 code still needs
+ /// to announce them by calling `.l2_depends_on_rb()` for allocations and `.rb_depends_on_l2()` for
+ /// freeing).
+@@ -132,6 +147,9 @@ enum CacheDependency {
+ /// [`L2Table::write_if_modified()`]); that is a leaf, held only across the write itself and never
+ /// across anything that acquires `direction`.
+ pub(super) struct MetadataCaches<S: Storage> {
++    /// Qcow2 metadata file
++    file: Arc<S>,
++
+     /// L2 table cache
+     l2: AsyncLruCache<HostCluster, L2Table, L2CacheBackend<S>>,
+ 
+@@ -157,6 +175,7 @@ impl<S: Storage> MetadataCaches<S> {
+         let rb_backend = RefBlockCacheBackend::new(Arc::clone(file), Arc::clone(header));
+ 
+         MetadataCaches {
++            file: Arc::clone(file),
+             l2: AsyncLruCache::new(l2_backend, l2_entries),
+             rb: AsyncLruCache::new(rb_backend, rb_entries),
+             direction: Default::default(),
+@@ -173,6 +192,8 @@ impl<S: Storage> MetadataCaches<S> {
+         }
+         if *dir == CacheDependency::RbDependsOnL2 {
+             self.l2.flush().await?;
++            // The clusters that were freed are about to be reused
++            self.file.sync().await?;
+         }
+         *dir = CacheDependency::L2DependsOnRb;
+         Ok(())
+@@ -188,6 +209,7 @@ impl<S: Storage> MetadataCaches<S> {
+         }
+         if *dir == CacheDependency::L2DependsOnRb {
+             self.rb.flush().await?;
++            self.file.sync().await?;
+         }
+         *dir = CacheDependency::RbDependsOnL2;
+         Ok(())
+@@ -198,10 +220,16 @@ impl<S: Storage> MetadataCaches<S> {
+         let dir = self.direction.read().await;
+         if *dir == CacheDependency::L2DependsOnRb {
+             self.rb.flush().await?;
+-            self.l2.flush().await?;
++            if self.l2.is_modified().await {
++                self.file.sync().await?;
++                self.l2.flush().await?;
++            }
+         } else {
+             self.l2.flush().await?;
+-            self.rb.flush().await?;
++            if self.rb.is_modified().await {
++                self.file.sync().await?;
++                self.rb.flush().await?;
++            }
+         }
+ 
+         Ok(())
+@@ -218,6 +246,9 @@ impl<S: Storage> MetadataCaches<S> {
+ 
+         if *dir == CacheDependency::L2DependsOnRb {
+             self.rb.flush().await?;
++            if self.l2.is_modified().await {
++                self.file.sync().await?;
++            }
+         }
+ 
+         // `unwrap()` is safe: Will never return `Ok(None)` with `may_flush` set to true.
+@@ -238,6 +269,9 @@ impl<S: Storage> MetadataCaches<S> {
+         if !self.l2.insert(cluster, Arc::clone(&table), false).await? {
+             if *dir == CacheDependency::L2DependsOnRb {
+                 self.rb.flush().await?;
++                if self.l2.is_modified().await {
++                    self.file.sync().await?;
++                }
+             }
+ 
+             let inserted = self.l2.insert(cluster, table, true).await?;
+@@ -267,6 +301,9 @@ impl<S: Storage> MetadataCaches<S> {
+ 
+         if *dir == CacheDependency::RbDependsOnL2 {
+             self.l2.flush().await?;
++            if self.rb.is_modified().await {
++                self.file.sync().await?;
++            }
+         }
+ 
+         // `unwrap()` is safe: Will never return `Ok(None)` with `may_flush` set to true.
+@@ -287,6 +324,9 @@ impl<S: Storage> MetadataCaches<S> {
+         if !self.rb.insert(cluster, Arc::clone(&rb), false).await? {
+             if *dir == CacheDependency::RbDependsOnL2 {
+                 self.l2.flush().await?;
++                if self.rb.is_modified().await {
++                    self.file.sync().await?;
++                }
+             }
+ 
+             let inserted = self.rb.insert(cluster, rb, true).await?;
+@@ -302,10 +342,19 @@ impl<S: Storage> MetadataCaches<S> {
+         let dir = self.direction.read().await;
+         if *dir == CacheDependency::RbDependsOnL2 {
+             self.l2.flush().await?;
++            self.file.sync().await?;
+         }
+         self.rb.flush().await
+     }
+ 
++    /// Put new metadata and its refcounts on stable storage.
++    ///
++    /// Use after writing a new table, before writing the pointer to it.
++    pub async fn before_link(&self) -> io::Result<()> {
++        self.flush_rb().await?;
++        self.file.sync().await
++    }
++
+     /// Invalidate the refblock cache.
+     ///
+     /// # Safety
+diff --git a/src/qcow2/cow.rs b/src/qcow2/cow.rs
+index 1f0a2d0..2aecc84 100644
+--- a/src/qcow2/cow.rs
++++ b/src/qcow2/cow.rs
+@@ -111,6 +111,11 @@ impl<S: Storage, F: WrappedFormat<S>> Qcow2<S, F> {
+             return Ok(None);
+         };
+ 
++        if new_allocation.is_none() {
++            // Until the new data is on stable storage, only the zero flag hides the old data
++            self.caches.l2_depends_on_rb().await?;
++        }
++
+         if !full_skip_cow {
+             match existing_mapping {
+                 L2Mapping::DataFile {
+diff --git a/src/qcow2/mappings.rs b/src/qcow2/mappings.rs
+index f0b5d49..db2fd96 100644
+--- a/src/qcow2/mappings.rs
++++ b/src/qcow2/mappings.rs
+@@ -331,6 +331,7 @@ impl<S: Storage, F: WrappedFormat<S>> Qcow2<S, F> {
+         let l2_allocation = self.allocate_meta_cluster().await?;
+         l2_table.set_cluster(l2_allocation.cluster());
+         l2_table.write(self.metadata.as_ref()).await?;
++        self.caches.before_link().await?;
+ 
+         l1_locked.enter_l2_table(l1_index, &l2_table, Some(l2_allocation))?;
+         l1_locked
+@@ -339,6 +340,8 @@ impl<S: Storage, F: WrappedFormat<S>> Qcow2<S, F> {
+ 
+         // Free old L2 table, if any
+         if let Some(l2_offset) = l1_entry.l2_offset() {
++            // Its cluster is about to be reused
++            self.metadata.sync().await?;
+             self.clusters_to_free.push(ClustersToFreeEntry::metadata(
+                 l2_offset.cluster(cb),
+                 ClusterCount(1),
+@@ -365,6 +368,7 @@ impl<S: Storage, F: WrappedFormat<S>> Qcow2<S, F> {
+ 
+         new_l1.set_cluster(l1_allocation.cluster());
+         new_l1.write(self.metadata.as_ref()).await?;
++        self.caches.before_link().await?;
+ 
+         self.header.set_l1_table(&new_l1, Some(l1_allocation))?;
+         self.header
+@@ -372,6 +376,8 @@ impl<S: Storage, F: WrappedFormat<S>> Qcow2<S, F> {
+             .await?;
+ 
+         if let Some(old_l1_cluster) = l1_locked.get_cluster() {
++            // Its clusters are about to be reused
++            self.metadata.sync().await?;
+             let old_l1_size = l1_locked.cluster_count();
+             l1_locked.unset_cluster();
+             self.clusters_to_free

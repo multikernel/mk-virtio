@@ -1,0 +1,18 @@
+[package]
+name = "mk-virtio"
+description = "Starts the daemons that serve virtio devices to multikernel instances"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc.workspace = true
+mkvirtio.workspace = true
+nix.workspace = true
+
+# It is a daemon, too
+[[test]]
+name = "launcher"
+harness = false

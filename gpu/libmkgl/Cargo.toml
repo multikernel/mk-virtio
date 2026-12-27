@@ -1,0 +1,11 @@
+[package]
+name = "mkgl"
+description = "The GL without a window, and textures that go to another process"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc.workspace = true

@@ -1,0 +1,19 @@
+[package]
+name = "mkvirtio"
+description = "The device side of the virtio devices of a multikernel instance"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# An instance for the tests of a daemon
+testing = []
+
+[dependencies]
+libc.workspace = true
+nix.workspace = true
+
+[dev-dependencies]
+mkvirtio = { path = ".", features = ["testing"] }

@@ -1,0 +1,7 @@
+/mk-virtio
+/mk-rngd
+/mk-blkd
+/mk-sndd
+/mk-gpud
+/mk-viewer
+target/

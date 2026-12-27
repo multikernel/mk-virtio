@@ -1,0 +1,19 @@
+[package]
+name = "mk-blkd"
+description = "Serves disk images to the instances of a multikernel host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "blkd"
+
+[dependencies]
+imago = { version = "=0.2.6", default-features = false, features = ["sync"] }
+libc.workspace = true
+mkvirtio.workspace = true
+
+[dev-dependencies]
+mkvirtio = { workspace = true, features = ["testing"] }
